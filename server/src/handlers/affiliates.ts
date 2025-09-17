@@ -1,101 +1,315 @@
+import { db } from '../db';
 import { 
-    type CreateAffiliateInput, 
-    type UpdateAffiliateInput, 
-    type GetAffiliateReportInput,
-    type Affiliate,
-    type AffiliateReport 
+  usersTable,
+  affiliatesTable,
+  ordersTable,
+  commissionsTable 
+} from '../db/schema';
+import { 
+  type CreateAffiliateInput, 
+  type UpdateAffiliateInput, 
+  type GetAffiliateReportInput,
+  type Affiliate,
+  type AffiliateReport 
 } from '../schema';
+import { eq, and, SQL } from 'drizzle-orm';
 
 export async function createAffiliate(input: CreateAffiliateInput): Promise<Affiliate> {
-    // This is a placeholder declaration! Real code should be implemented here.
-    // The goal of this handler is creating a new affiliate account for a user.
-    // Should:
-    // 1. Validate user exists and doesn't already have an affiliate account
-    // 2. Generate unique affiliate code
-    // 3. Create affiliate record with specified commission rate
-    // 4. Update user role to 'affiliate' if currently 'customer'
-    return Promise.resolve({
-        id: 0,
+  try {
+    // 1. Validate user exists
+    const user = await db.select()
+      .from(usersTable)
+      .where(eq(usersTable.id, input.user_id))
+      .execute();
+
+    if (user.length === 0) {
+      throw new Error('User not found');
+    }
+
+    // 2. Check if user already has an affiliate account
+    const existingAffiliate = await db.select()
+      .from(affiliatesTable)
+      .where(eq(affiliatesTable.user_id, input.user_id))
+      .execute();
+
+    if (existingAffiliate.length > 0) {
+      throw new Error('User already has an affiliate account');
+    }
+
+    // 3. Generate unique affiliate code
+    let affiliateCode: string;
+    let isUnique = false;
+    let attempts = 0;
+    const maxAttempts = 10;
+
+    while (!isUnique && attempts < maxAttempts) {
+      affiliateCode = 'AFF' + Date.now().toString() + Math.random().toString(36).substr(2, 5).toUpperCase();
+      
+      const codeCheck = await db.select()
+        .from(affiliatesTable)
+        .where(eq(affiliatesTable.affiliate_code, affiliateCode))
+        .execute();
+
+      if (codeCheck.length === 0) {
+        isUnique = true;
+      }
+      attempts++;
+    }
+
+    if (!isUnique) {
+      throw new Error('Failed to generate unique affiliate code');
+    }
+
+    // 4. Create affiliate record
+    const result = await db.insert(affiliatesTable)
+      .values({
         user_id: input.user_id,
-        affiliate_code: 'AFFILIATE_' + Date.now().toString(),
-        commission_rate: input.commission_rate,
-        total_earnings: 0,
-        is_active: true,
-        created_at: new Date(),
-        updated_at: new Date(),
-    } as Affiliate);
+        affiliate_code: affiliateCode!,
+        commission_rate: input.commission_rate.toString(), // Convert to string for numeric column
+        total_earnings: '0.00',
+        is_active: true
+      })
+      .returning()
+      .execute();
+
+    // 5. Update user role to 'affiliate' if currently 'customer'
+    if (user[0].role === 'customer') {
+      await db.update(usersTable)
+        .set({ role: 'affiliate', updated_at: new Date() })
+        .where(eq(usersTable.id, input.user_id))
+        .execute();
+    }
+
+    // Convert numeric fields back to numbers
+    const affiliate = result[0];
+    return {
+      ...affiliate,
+      commission_rate: parseFloat(affiliate.commission_rate),
+      total_earnings: parseFloat(affiliate.total_earnings)
+    };
+  } catch (error) {
+    console.error('Affiliate creation failed:', error);
+    throw error;
+  }
 }
 
 export async function getAffiliateByCode(affiliateCode: string): Promise<Affiliate | null> {
-    // This is a placeholder declaration! Real code should be implemented here.
-    // The goal of this handler is finding an affiliate by their unique affiliate code.
-    // Should return affiliate data if code exists and is active, null otherwise.
-    return Promise.resolve(null);
+  try {
+    const results = await db.select()
+      .from(affiliatesTable)
+      .where(and(
+        eq(affiliatesTable.affiliate_code, affiliateCode),
+        eq(affiliatesTable.is_active, true)
+      ))
+      .execute();
+
+    if (results.length === 0) {
+      return null;
+    }
+
+    // Convert numeric fields back to numbers
+    const affiliate = results[0];
+    return {
+      ...affiliate,
+      commission_rate: parseFloat(affiliate.commission_rate),
+      total_earnings: parseFloat(affiliate.total_earnings)
+    };
+  } catch (error) {
+    console.error('Get affiliate by code failed:', error);
+    throw error;
+  }
 }
 
 export async function getAffiliateByUserId(userId: number): Promise<Affiliate | null> {
-    // This is a placeholder declaration! Real code should be implemented here.
-    // The goal of this handler is finding an affiliate account by user ID.
-    // Should return affiliate data if user has an affiliate account.
-    return Promise.resolve(null);
+  try {
+    const results = await db.select()
+      .from(affiliatesTable)
+      .where(eq(affiliatesTable.user_id, userId))
+      .execute();
+
+    if (results.length === 0) {
+      return null;
+    }
+
+    // Convert numeric fields back to numbers
+    const affiliate = results[0];
+    return {
+      ...affiliate,
+      commission_rate: parseFloat(affiliate.commission_rate),
+      total_earnings: parseFloat(affiliate.total_earnings)
+    };
+  } catch (error) {
+    console.error('Get affiliate by user ID failed:', error);
+    throw error;
+  }
 }
 
 export async function updateAffiliate(input: UpdateAffiliateInput): Promise<Affiliate> {
-    // This is a placeholder declaration! Real code should be implemented here.
-    // The goal of this handler is updating affiliate settings like commission rate and active status.
-    // Should validate affiliate exists and update specified fields.
-    return Promise.resolve({
-        id: input.id,
-        user_id: 0,
-        affiliate_code: 'AFFILIATE_CODE',
-        commission_rate: input.commission_rate || 0.05,
-        total_earnings: 0,
-        is_active: input.is_active ?? true,
-        created_at: new Date(),
-        updated_at: new Date(),
-    } as Affiliate);
+  try {
+    // Check if affiliate exists
+    const existing = await db.select()
+      .from(affiliatesTable)
+      .where(eq(affiliatesTable.id, input.id))
+      .execute();
+
+    if (existing.length === 0) {
+      throw new Error('Affiliate not found');
+    }
+
+    // Prepare update values
+    const updateValues: any = {
+      updated_at: new Date()
+    };
+
+    if (input.commission_rate !== undefined) {
+      updateValues.commission_rate = input.commission_rate.toString();
+    }
+
+    if (input.is_active !== undefined) {
+      updateValues.is_active = input.is_active;
+    }
+
+    // Update affiliate record
+    const result = await db.update(affiliatesTable)
+      .set(updateValues)
+      .where(eq(affiliatesTable.id, input.id))
+      .returning()
+      .execute();
+
+    // Convert numeric fields back to numbers
+    const affiliate = result[0];
+    return {
+      ...affiliate,
+      commission_rate: parseFloat(affiliate.commission_rate),
+      total_earnings: parseFloat(affiliate.total_earnings)
+    };
+  } catch (error) {
+    console.error('Affiliate update failed:', error);
+    throw error;
+  }
 }
 
 export async function getAffiliateReport(input: GetAffiliateReportInput): Promise<AffiliateReport> {
-    // This is a placeholder declaration! Real code should be implemented here.
-    // The goal of this handler is generating comprehensive affiliate performance report.
-    // Should include:
-    // 1. Affiliate basic information
-    // 2. All commission records with details
-    // 3. Total unpaid commissions amount
-    // 4. Recent orders that generated commissions
-    return Promise.resolve({
-        affiliate: {
-            id: input.affiliate_id,
-            user_id: 0,
-            affiliate_code: 'AFFILIATE_CODE',
-            commission_rate: 0.05,
-            total_earnings: 0,
-            is_active: true,
-            created_at: new Date(),
-            updated_at: new Date(),
-        },
-        commissions: [],
-        total_unpaid: 0,
-        recent_orders: [],
-    } as AffiliateReport);
+  try {
+    // 1. Get affiliate basic information
+    const affiliateResults = await db.select()
+      .from(affiliatesTable)
+      .where(eq(affiliatesTable.id, input.affiliate_id))
+      .execute();
+
+    if (affiliateResults.length === 0) {
+      throw new Error('Affiliate not found');
+    }
+
+    const affiliate = {
+      ...affiliateResults[0],
+      commission_rate: parseFloat(affiliateResults[0].commission_rate),
+      total_earnings: parseFloat(affiliateResults[0].total_earnings)
+    };
+
+    // 2. Get all commission records
+    const commissionResults = await db.select()
+      .from(commissionsTable)
+      .where(eq(commissionsTable.affiliate_id, input.affiliate_id))
+      .execute();
+
+    const commissions = commissionResults.map(commission => ({
+      ...commission,
+      commission_amount: parseFloat(commission.commission_amount)
+    }));
+
+    // 3. Calculate total unpaid commissions
+    const totalUnpaid = commissions
+      .filter(commission => !commission.is_paid)
+      .reduce((sum, commission) => sum + commission.commission_amount, 0);
+
+    // 4. Get recent orders that generated commissions (last 10)
+    const orderResults = await db.select()
+      .from(ordersTable)
+      .where(eq(ordersTable.affiliate_id, input.affiliate_id))
+      .limit(10)
+      .execute();
+    
+    const recentOrders = orderResults.map(order => ({
+      ...order,
+      total_amount: parseFloat(order.total_amount)
+    }));
+
+    return {
+      affiliate,
+      commissions,
+      total_unpaid: totalUnpaid,
+      recent_orders: recentOrders
+    };
+  } catch (error) {
+    console.error('Get affiliate report failed:', error);
+    throw error;
+  }
 }
 
 export async function getAllAffiliates(): Promise<Affiliate[]> {
-    // This is a placeholder declaration! Real code should be implemented here.
-    // The goal of this handler is fetching all affiliate accounts for admin management.
-    // Should return all affiliates with their basic information for admin panel.
-    return Promise.resolve([]);
+  try {
+    const results = await db.select()
+      .from(affiliatesTable)
+      .execute();
+
+    // Convert numeric fields back to numbers
+    return results.map(affiliate => ({
+      ...affiliate,
+      commission_rate: parseFloat(affiliate.commission_rate),
+      total_earnings: parseFloat(affiliate.total_earnings)
+    }));
+  } catch (error) {
+    console.error('Get all affiliates failed:', error);
+    throw error;
+  }
 }
 
 export async function processCommission(orderId: number, affiliateId: number, orderTotal: number): Promise<boolean> {
-    // This is a placeholder declaration! Real code should be implemented here.
-    // The goal of this handler is calculating and recording commission for an affiliate sale.
-    // Should:
+  try {
     // 1. Get affiliate commission rate
-    // 2. Calculate commission amount based on order total
+    const affiliateResults = await db.select()
+      .from(affiliatesTable)
+      .where(and(
+        eq(affiliatesTable.id, affiliateId),
+        eq(affiliatesTable.is_active, true)
+      ))
+      .execute();
+
+    if (affiliateResults.length === 0) {
+      throw new Error('Active affiliate not found');
+    }
+
+    const affiliate = affiliateResults[0];
+    const commissionRate = parseFloat(affiliate.commission_rate);
+
+    // 2. Calculate commission amount
+    const commissionAmount = orderTotal * commissionRate;
+
     // 3. Create commission record
+    await db.insert(commissionsTable)
+      .values({
+        affiliate_id: affiliateId,
+        order_id: orderId,
+        commission_amount: commissionAmount.toString(), // Convert to string for numeric column
+        is_paid: false
+      })
+      .execute();
+
     // 4. Update affiliate total earnings
-    // This is typically called internally when creating orders with affiliate codes.
-    return Promise.resolve(true);
+    const newTotalEarnings = parseFloat(affiliate.total_earnings) + commissionAmount;
+    
+    await db.update(affiliatesTable)
+      .set({
+        total_earnings: newTotalEarnings.toString(),
+        updated_at: new Date()
+      })
+      .where(eq(affiliatesTable.id, affiliateId))
+      .execute();
+
+    return true;
+  } catch (error) {
+    console.error('Process commission failed:', error);
+    throw error;
+  }
 }

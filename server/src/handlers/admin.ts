@@ -1,4 +1,7 @@
 import { type OrderWithItems, type User, type Product, type Affiliate } from '../schema';
+import { db } from '../db';
+import { usersTable, ordersTable, orderItemsTable, productsTable, affiliatesTable } from '../db/schema';
+import { count, sum, eq, desc } from 'drizzle-orm';
 
 export async function getSalesReport(): Promise<{
     total_revenue: number;
@@ -7,16 +10,103 @@ export async function getSalesReport(): Promise<{
     total_affiliates: number;
     recent_orders: OrderWithItems[];
 }> {
-    // This is a placeholder declaration! Real code should be implemented here.
-    // The goal of this handler is generating comprehensive sales analytics for admin dashboard.
-    // Should calculate key metrics like total revenue, order counts, customer counts, etc.
-    return Promise.resolve({
-        total_revenue: 0,
-        total_orders: 0,
-        total_customers: 0,
-        total_affiliates: 0,
-        recent_orders: [],
-    });
+    try {
+        // Get total revenue from all orders
+        const revenueResult = await db.select({
+            total: sum(ordersTable.total_amount)
+        })
+        .from(ordersTable)
+        .execute();
+
+        const total_revenue = parseFloat(revenueResult[0]?.total || '0');
+
+        // Get total orders count
+        const ordersResult = await db.select({
+            count: count()
+        })
+        .from(ordersTable)
+        .execute();
+
+        const total_orders = ordersResult[0]?.count || 0;
+
+        // Get total customers count
+        const customersResult = await db.select({
+            count: count()
+        })
+        .from(usersTable)
+        .execute();
+
+        const total_customers = customersResult[0]?.count || 0;
+
+        // Get total affiliates count
+        const affiliatesResult = await db.select({
+            count: count()
+        })
+        .from(affiliatesTable)
+        .execute();
+
+        const total_affiliates = affiliatesResult[0]?.count || 0;
+
+        // Get recent orders (last 10) with their items
+        const recentOrdersRaw = await db.select()
+            .from(ordersTable)
+            .innerJoin(orderItemsTable, eq(ordersTable.id, orderItemsTable.order_id))
+            .innerJoin(productsTable, eq(orderItemsTable.product_id, productsTable.id))
+            .orderBy(desc(ordersTable.created_at))
+            .limit(50) // Get more items to ensure we get at least 10 complete orders
+            .execute();
+
+        // Group order items by order ID
+        const orderItemsMap = new Map<number, any[]>();
+        recentOrdersRaw.forEach(row => {
+            const orderId = row.orders.id;
+            if (!orderItemsMap.has(orderId)) {
+                orderItemsMap.set(orderId, []);
+            }
+            orderItemsMap.get(orderId)!.push({
+                id: row.order_items.id,
+                product_id: row.order_items.product_id,
+                product_name: row.products.name,
+                quantity: row.order_items.quantity,
+                price: parseFloat(row.order_items.price),
+            });
+        });
+
+        // Build recent orders with their items (limit to 10 orders)
+        const recent_orders: OrderWithItems[] = [];
+        const processedOrderIds = new Set<number>();
+
+        for (const row of recentOrdersRaw) {
+            const order = row.orders;
+            if (processedOrderIds.has(order.id) || recent_orders.length >= 10) {
+                continue;
+            }
+
+            processedOrderIds.add(order.id);
+            recent_orders.push({
+                id: order.id,
+                user_id: order.user_id,
+                affiliate_id: order.affiliate_id,
+                total_amount: parseFloat(order.total_amount),
+                status: order.status,
+                shipping_address: order.shipping_address,
+                created_at: order.created_at,
+                updated_at: order.updated_at,
+                items: orderItemsMap.get(order.id) || []
+            });
+        }
+
+        return {
+            total_revenue,
+            total_orders,
+            total_customers,
+            total_affiliates,
+            recent_orders
+        };
+    } catch (error) {
+        console.error('Sales report generation failed:', error);
+        throw error;
+    }
 }
 
 export async function getDashboardStats(): Promise<{
